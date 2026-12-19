@@ -1,7 +1,9 @@
 package bot
 
 import (
+	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -42,6 +44,7 @@ func (b *Bot) Notify(n Notification) error {
 	b.init()
 	switch n.Event {
 	case "firing", "repeat":
+		b.autoCut(n) // first: it matters more than the message
 		return b.firing(n)
 	case "acknowledged":
 		if id, ok := b.alerts[n.ID()]; ok {
@@ -73,7 +76,7 @@ func (b *Bot) firing(n Notification) error {
 	id := n.ID()
 	if msg, ok := b.alerts[id]; ok {
 		if n.Event == "repeat" {
-			return b.edit(msg, 0, "", fmt.Sprintf("Still firing, %s on.", human(b.Now().Sub(n.Since))), nil)
+			return b.edit(msg, 0, "", fmt.Sprintf("Still firing, %s on.", human(b.Now().Sub(n.Since))), b.alertButtons(n))
 		}
 		// Fired again while the old message is live: it's done with.
 		_ = b.edit(msg, grey, "", "Fired again; see below.", nil)
@@ -83,17 +86,53 @@ func (b *Bot) firing(n Notification) error {
 		colour = red
 	}
 	e := &discordgo.MessageEmbed{Title: clip("Firing: "+n.Rule, 256), Description: clip(describe(n), 4000), Color: colour}
-	m, err := b.post("alert "+id, e, row(
-		button("Acknowledge", "ack", discordgo.PrimaryButton),
-		button("Silence 1h", "silence", discordgo.SecondaryButton),
-		link("Open", n.AckURL),
-		link("Runbook", n.RunbookURL),
-	))
+	m, err := b.post("alert "+id, e, b.alertButtons(n))
 	if err != nil {
 		return err
 	}
 	b.alerts[id] = m.ID
 	return nil
+}
+
+// autoCut disconnects the link when one of AutoCut's alerts fires. A repeat
+// only tries again after a failure, so a person's reconnect stands.
+func (b *Bot) autoCut(n Notification) {
+	if b.Link == nil || !slices.Contains(b.AutoCut, n.Rule) || (n.Event == "repeat" && !b.owed) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err := b.Link.Set(ctx, false)
+	b.owed = err != nil
+	e := &discordgo.MessageEmbed{
+		Title: "Link disconnected", Color: red,
+		Description: "Done automatically because " + n.Rule + " fired. It stays off until someone reconnects it.",
+	}
+	do := button("Reconnect", "reconnect", discordgo.SecondaryButton)
+	if err != nil {
+		b.Log.Error("disconnecting the link", "rule", n.Rule, "err", err)
+		e.Title = "The link may still be ON"
+		e.Description = clip("Disconnecting it because "+n.Rule+" fired didn't work: "+err.Error(), 4000)
+		do = button("Disconnect the link", "disconnect", discordgo.DangerButton)
+	} else {
+		b.Log.Info("link", "do", "disconnect", "rule", n.Rule)
+	}
+	if _, err := b.post("", e, row(do)); err != nil {
+		b.Log.Error("saying the link was disconnected", "err", err)
+	}
+}
+
+func (b *Bot) alertButtons(n Notification) []discordgo.MessageComponent {
+	var cs []discordgo.MessageComponent
+	if b.Link != nil && slices.Contains(b.CutOn, n.Rule) {
+		cs = append(cs, button("Disconnect the link", "disconnect", discordgo.DangerButton))
+	}
+	return row(append(cs,
+		button("Acknowledge", "ack", discordgo.PrimaryButton),
+		button("Silence 1h", "silence", discordgo.SecondaryButton),
+		link("Open", n.AckURL),
+		link("Runbook", n.RunbookURL),
+	)...)
 }
 
 func describe(n Notification) string {

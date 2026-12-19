@@ -55,6 +55,12 @@ type Tremolo interface {
 	Alerts(ctx context.Context) ([]tremolo.Alert, error)
 }
 
+// Link is something to turn off in a hurry, e.g. a tunnel.
+type Link interface {
+	Set(ctx context.Context, on bool) error
+	On(ctx context.Context) (bool, error)
+}
+
 // Bot posts to one channel.
 type Bot struct {
 	D       Discord
@@ -66,10 +72,18 @@ type Bot struct {
 	Allowed func(userID string) bool
 	// Patrol asks upkeeper for a patrol; nil means there's no /patrol.
 	Patrol func(ctx context.Context) error
-	Log    *slog.Logger
-	Now    func() time.Time
+	// Link can be disconnected and reconnected; nil means there's no /link.
+	Link Link
+	// CutOn is the alert rules whose messages get a button to disconnect it.
+	CutOn []string
+	// AutoCut is the alert rules that disconnect it by themselves.
+	AutoCut []string
+	Log     *slog.Logger
+	Now     func() time.Time
 
 	mu sync.Mutex
+	// owed is an automatic disconnect that failed, to try again.
+	owed bool
 	// posted is every key in the channel's recent messages.
 	posted map[string]bool
 	// alerts, actions and invs are messages whose buttons are still live.

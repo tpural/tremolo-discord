@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -24,13 +25,23 @@ var commands = []*discordgo.ApplicationCommand{
 
 var patrol = &discordgo.ApplicationCommand{Name: "patrol", Description: "Have upkeeper patrol the cluster now"}
 
+var linkCommand = &discordgo.ApplicationCommand{Name: "link", Description: "Disconnect or reconnect the link", Options: []*discordgo.ApplicationCommandOption{
+	{Type: discordgo.ApplicationCommandOptionSubCommand, Name: "disconnect", Description: "Disconnect it now; it stays off until reconnected"},
+	{Type: discordgo.ApplicationCommandOptionSubCommand, Name: "reconnect", Description: "Turn it back on"},
+	{Type: discordgo.ApplicationCommandOptionSubCommand, Name: "status", Description: "Whether it's on"},
+}}
+
 // Commands are the slash commands the bot answers: /patrol only when it can
-// ask upkeeper.
+// ask upkeeper, and /link only when there's a link.
 func (b *Bot) Commands() []*discordgo.ApplicationCommand {
-	if b.Patrol == nil {
-		return commands
+	out := slices.Clone(commands)
+	if b.Patrol != nil {
+		out = append(out, patrol)
 	}
-	return append(commands[:len(commands):len(commands)], patrol)
+	if b.Link != nil {
+		out = append(out, linkCommand)
+	}
+	return out
 }
 
 func userOf(i *discordgo.Interaction) *discordgo.User {
@@ -90,6 +101,10 @@ func (b *Bot) update(i *discordgo.Interaction, colour int, line string) {
 }
 
 func (b *Bot) press(ctx context.Context, i *discordgo.Interaction, id, via string) {
+	if id == "disconnect" || id == "reconnect" {
+		b.link(ctx, i, id, via) // an alert keeps its buttons: it's still firing
+		return
+	}
 	kind, v := keyOf(i.Message)
 	var err error
 	switch {
@@ -128,6 +143,39 @@ func (b *Bot) press(ctx context.Context, i *discordgo.Interaction, id, via strin
 	}
 }
 
+// link disconnects or reconnects the link and tells the channel, or says
+// whether it's on.
+func (b *Bot) link(ctx context.Context, i *discordgo.Interaction, do, via string) {
+	if b.Link == nil {
+		b.whisper(i, "There's no link here.")
+		return
+	}
+	if do == "status" {
+		switch on, err := b.Link.On(ctx); {
+		case err != nil:
+			b.whisper(i, "Couldn't tell: "+err.Error())
+		case on:
+			b.whisper(i, "🔗 The link is on.")
+		default:
+			b.whisper(i, "✂️ The link is disconnected.")
+		}
+		return
+	}
+	on := do == "reconnect"
+	if err := b.Link.Set(ctx, on); err != nil {
+		b.Log.Error("changing the link", "do", do, "err", err)
+		b.whisper(i, "That may NOT have worked; check /link status and try again: "+err.Error())
+		return
+	}
+	b.Log.Info("link", "do", do, "via", via)
+	if on {
+		b.say(i, "🔗 Link reconnected "+via+".")
+		return
+	}
+	b.say(i, "✂️ Link disconnected "+via+". It stays off until someone reconnects it.",
+		row(button("Reconnect", "reconnect", discordgo.SecondaryButton))...)
+}
+
 // forget drops a message whose buttons were used.
 func (b *Bot) forget(kind, v string) {
 	b.mu.Lock()
@@ -159,6 +207,10 @@ func (b *Bot) command(ctx context.Context, i *discordgo.Interaction, via string)
 			return
 		}
 		b.say(i, "Agents can make changes again.")
+	case "link":
+		if len(data.Options) > 0 {
+			b.link(ctx, i, data.Options[0].Name, via)
+		}
 	case "status":
 		b.whisper(i, b.status(ctx))
 	case "patrol":
@@ -177,10 +229,10 @@ func (b *Bot) command(ctx context.Context, i *discordgo.Interaction, via string)
 	}
 }
 
-func (b *Bot) say(i *discordgo.Interaction, text string) {
+func (b *Bot) say(i *discordgo.Interaction, text string, components ...discordgo.MessageComponent) {
 	if err := b.D.InteractionRespond(i, &discordgo.InteractionResponse{
 		Type: discordgo.InteractionResponseChannelMessageWithSource,
-		Data: &discordgo.InteractionResponseData{Content: clip(text, 2000)},
+		Data: &discordgo.InteractionResponseData{Content: clip(text, 2000), Components: components},
 	}); err != nil {
 		b.Log.Warn("answering", "err", err)
 	}

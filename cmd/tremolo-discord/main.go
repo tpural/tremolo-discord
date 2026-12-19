@@ -24,6 +24,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/tpural/tremolo-discord/internal/bot"
+	"github.com/tpural/tremolo-discord/internal/cluster"
 	"github.com/tpural/tremolo-discord/internal/tremolo"
 	"github.com/tpural/tremolo-discord/internal/upkeeper"
 )
@@ -54,6 +55,16 @@ type Config struct {
 		// URL is upkeeper's admin address, for /patrol; empty is no /patrol.
 		URL string `json:"url"`
 	} `json:"upkeeper"`
+	// Link is a deployment to turn off and on from Discord, e.g. a tunnel.
+	// The bot's service account must be allowed to get and patch its scale.
+	Link struct {
+		Namespace  string `json:"namespace"`
+		Deployment string `json:"deployment"`
+		// Rules are the alert rules whose messages get a button for it.
+		Rules []string `json:"rules"`
+		// Auto are the alert rules that disconnect it by themselves.
+		Auto []string `json:"auto"`
+	} `json:"link"`
 	Every string `json:"every"`
 }
 
@@ -114,6 +125,18 @@ func run(path string, log *slog.Logger) error {
 			return errors.New("$UPKEEPER_TOKEN is required with upkeeper.url")
 		}
 		bt.Patrol = upkeeper.New(cfg.Upkeeper.URL, token).Patrol
+	}
+
+	if c := cfg.Link; c.Deployment != "" {
+		if c.Namespace == "" {
+			return errors.New("link.namespace is required with link.deployment")
+		}
+		k, err := cluster.New()
+		if err != nil {
+			return fmt.Errorf("link: %w", err)
+		}
+		bt.Link = cluster.Link{Client: k, Namespace: c.Namespace, Deployment: c.Deployment}
+		bt.CutOn, bt.AutoCut = c.Rules, c.Auto
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

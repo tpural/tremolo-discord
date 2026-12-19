@@ -12,6 +12,8 @@ investigations in one channel, with buttons.
   closes, the thread says how and is archived. Gaps aren't posted; they wait in the daily report.
 - **Commands:** `/status` (what's firing, what agents are doing and waiting on), `/pause why`, `/resume`,
   and `/patrol` (have [upkeeper](https://github.com/tpural/upkeeper) patrol now) when `upkeeper.url` is set.
+- **A link to turn off:** with `link` set, `/link disconnect`, `/link reconnect` and `/link status` turn one
+  deployment (a tunnel, say) off and on, and the alerts you choose get a **Disconnect the link** button.
 - Other announcements (pause notices, the daily report, the weekly digest) are posted as they come.
 
 Only `allow`ed Discord users (the server's owner, by default) can use the buttons and commands, or add
@@ -43,8 +45,16 @@ discord:
   allow: []                           # Discord user IDs; empty is the server's owner
 upkeeper:
   url: ""                             # upkeeper's admin address, for /patrol; empty is no /patrol
+link:                                 # optional
+  namespace: tunnel
+  deployment: tunnel
+  rules: [tunnel-breach]              # alerts that get the button
+  auto: [tunnel-breach]               # alerts that disconnect it by themselves
 every: 15s                            # how often to look for actions and escalations
 ```
+
+For `link`, the bot's service account needs `get` and `patch` on `deployments/scale`, for that deployment only. If
+GitOps manages the deployment, leave `replicas` out of its manifest, or the next sync restores it.
 
 From the environment:
 

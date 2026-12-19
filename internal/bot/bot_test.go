@@ -416,3 +416,122 @@ func TestPatrol(t *testing.T) {
 		t.Errorf("again: %+v", a.Data)
 	}
 }
+
+type fakeLink struct {
+	on   bool
+	sets int
+	err  error
+}
+
+func (f *fakeLink) On(context.Context) (bool, error) { return f.on, f.err }
+
+func (f *fakeLink) Set(_ context.Context, on bool) error {
+	if f.err == nil {
+		f.on = on
+		f.sets++
+	}
+	return f.err
+}
+
+func TestLink(t *testing.T) {
+	b, d, _ := setup()
+	ctx := context.Background()
+	n := Notification{Event: "firing", Rule: "breach", Severity: "page", Since: b.Now()}
+	b.CutOn = []string{"breach"}
+	has := func() bool {
+		return slices.ContainsFunc(b.Commands(), func(c *discordgo.ApplicationCommand) bool { return c.Name == "link" })
+	}
+	if has() || len(b.alertButtons(n)[0].(discordgo.ActionsRow).Components) != 2 {
+		t.Error("offered with no link")
+	}
+	l := &fakeLink{on: true}
+	b.Link = l
+	if !has() {
+		t.Error("no /link")
+	}
+	_ = b.Notify(n)
+	_ = b.Notify(Notification{Event: "firing", Rule: "other", Since: b.Now()})
+	m := d.msgs["ops"][0]
+	want := []string{"Disconnect the link", "Acknowledge", "Silence 1h"}
+	if !slices.Equal(buttons(m), want) || slices.Contains(buttons(d.msgs["ops"][1]), want[0]) {
+		t.Errorf("buttons %v, %v", buttons(m), buttons(d.msgs["ops"][1]))
+	}
+	n.Event = "repeat"
+	_ = b.Notify(n)
+	if !slices.Equal(buttons(m), want) {
+		t.Errorf("after a repeat: %v", buttons(m))
+	}
+	last := func() *discordgo.InteractionResponseData { return d.answers[len(d.answers)-1].Data }
+	cmd := func(sub, user string) {
+		i := press(nil, "", user)
+		i.Type = discordgo.InteractionApplicationCommand
+		i.Data = discordgo.ApplicationCommandInteractionData{Name: "link", Options: []*discordgo.ApplicationCommandInteractionDataOption{
+			{Name: sub, Type: discordgo.ApplicationCommandOptionSubCommand},
+		}}
+		b.Interaction(ctx, i)
+	}
+
+	b.Interaction(ctx, press(m, "disconnect", "stranger"))
+	cmd("disconnect", "stranger")
+	if l.sets != 0 {
+		t.Fatal("a stranger changed the link")
+	}
+	b.Interaction(ctx, press(m, "disconnect", "me"))
+	if l.on || last().Flags != 0 || !strings.Contains(last().Content, "disconnected from Discord by tim") || len(last().Components) != 1 {
+		t.Errorf("disconnect: %+v", last())
+	}
+	cmd("status", "me")
+	if !strings.Contains(last().Content, "is disconnected") || last().Flags != discordgo.MessageFlagsEphemeral {
+		t.Errorf("status off: %+v", last())
+	}
+	// The message the bot answered with has no embed, and its button works.
+	b.Interaction(ctx, press(&discordgo.Message{ID: "1"}, "reconnect", "me"))
+	if !l.on || !strings.Contains(last().Content, "reconnected from Discord by tim") {
+		t.Errorf("reconnect: %+v", last())
+	}
+	cmd("disconnect", "me")
+	cmd("reconnect", "me")
+	if !l.on || l.sets != 4 {
+		t.Errorf("by command: on %v after %d", l.on, l.sets)
+	}
+	l.err = fmt.Errorf("forbidden")
+	cmd("disconnect", "me")
+	if last().Flags != discordgo.MessageFlagsEphemeral || !strings.Contains(last().Content, "may NOT have worked") {
+		t.Errorf("a failure: %+v", last())
+	}
+}
+
+func TestAutoCut(t *testing.T) {
+	b, d, _ := setup()
+	l := &fakeLink{on: true, err: fmt.Errorf("forbidden")}
+	b.Link, b.AutoCut = l, []string{"breach"}
+	fire := func(event, rule string) {
+		if err := b.Notify(Notification{Event: event, Rule: rule, Since: b.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fire("firing", "other")
+	if len(d.msgs["ops"]) != 1 {
+		t.Error("another alert touched the link")
+	}
+	fire("firing", "breach")
+	if m := d.msgs["ops"][1]; m.Embeds[0].Title != "The link may still be ON" || !slices.Equal(buttons(m), []string{"Disconnect the link"}) {
+		t.Errorf("a failure: %+v %v", m.Embeds[0], buttons(m))
+	}
+	// Tried again on a repeat, until it works.
+	l.err = nil
+	fire("repeat", "breach")
+	if m := d.msgs["ops"][len(d.msgs["ops"])-1]; l.on || m.Embeds[0].Title != "Link disconnected" || !slices.Equal(buttons(m), []string{"Reconnect"}) {
+		t.Errorf("a repeat: on %v, %+v", l.on, m.Embeds[0])
+	}
+	// A person's reconnect stands while the alert repeats, but not if it fires anew.
+	l.on = true
+	fire("repeat", "breach")
+	if !l.on {
+		t.Error("a repeat undid a reconnect")
+	}
+	fire("firing", "breach")
+	if l.on {
+		t.Error("a new breach left the link on")
+	}
+}
